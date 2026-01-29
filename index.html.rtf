@@ -1,0 +1,404 @@
+{\rtf1\ansi\ansicpg950\cocoartf2821
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 import React, \{ useState, useEffect, useMemo \} from 'react';\
+import \{ initializeApp \} from 'firebase/app';\
+import \{ \
+  getFirestore, \
+  collection, \
+  doc, \
+  setDoc, \
+  onSnapshot, \
+  query, \
+  deleteDoc, \
+  addDoc \
+\} from 'firebase/firestore';\
+import \{ \
+  getAuth, \
+  signInAnonymously, \
+  signInWithCustomToken, \
+  onAuthStateChanged \
+\} from 'firebase/auth';\
+import \{ \
+  ChevronLeft, \
+  ChevronRight, \
+  Plus, \
+  Trash2, \
+  AlertTriangle, \
+  Wallet, \
+  Utensils, \
+  Gamepad2, \
+  Calendar as CalendarIcon,\
+  TrendingUp,\
+  PieChart,\
+  ArrowUpRight,\
+  Info,\
+  History,\
+  BarChart3,\
+  LineChart,\
+  ChevronDown,\
+  ChevronUp,\
+  Sparkles,\
+  BrainCircuit,\
+  Loader2,\
+  MessageSquare\
+\} from 'lucide-react';\
+\
+// --- Firebase \uc0\u37197 \u32622  (\u33258 \u21205 \u23384 \u27284 \u26680 \u24515 ) ---\
+const firebaseConfig = JSON.parse(__firebase_config);\
+const app = initializeApp(firebaseConfig);\
+const auth = getAuth(app);\
+const db = getFirestore(app);\
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'expense-tracker-app';\
+\
+const CATEGORIES = \{\
+  BASIC: '\uc0\u22522 \u26412 \u28040 \u36027 ',\
+  ENTERTAINMENT: '\uc0\u23067 \u27138 \u28040 \u36027 '\
+\};\
+\
+const BUDGET_LIMIT = 30000;\
+\
+// --- Gemini API \uc0\u36628 \u21161 \u20989 \u24335  (AI \u21151 \u33021 ) ---\
+const callGemini = async (prompt, isJson = false) => \{\
+  const apiKey = ""; // \uc0\u22519 \u34892 \u29872 \u22659 \u26371 \u33258 \u21205 \u27880 \u20837 \
+  let delay = 1000;\
+  \
+  const payload = \{\
+    contents: [\{ parts: [\{ text: prompt \}] \}],\
+  \};\
+\
+  if (isJson) \{\
+    payload.generationConfig = \{ responseMimeType: "application/json" \};\
+  \}\
+\
+  for (let i = 0; i < 5; i++) \{\
+    try \{\
+      const response = await fetch(\
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=$\{apiKey\}`,\
+        \{\
+          method: 'POST',\
+          headers: \{ 'Content-Type': 'application/json' \},\
+          body: JSON.stringify(payload)\
+        \}\
+      );\
+      if (!response.ok) throw new Error('API request failed');\
+      const result = await response.json();\
+      return result.candidates?.[0]?.content?.parts?.[0]?.text;\
+    \} catch (error) \{\
+      if (i === 4) throw error;\
+      await new Promise(resolve => setTimeout(resolve, delay));\
+      delay *= 2;\
+    \}\
+  \}\
+\};\
+\
+export default function App() \{\
+  const [user, setUser] = useState(null);\
+  const [expenses, setExpenses] = useState([]);\
+  const [loading, setLoading] = useState(true);\
+  const [currentDate, setCurrentDate] = useState(new Date());\
+  const [showYearlyReport, setShowYearlyReport] = useState(false);\
+  \
+  // \uc0\u34920 \u21934 \u33287  AI \u29376 \u24907 \
+  const [amount, setAmount] = useState('');\
+  const [category, setCategory] = useState(CATEGORIES.BASIC);\
+  const [note, setNote] = useState('');\
+  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);\
+  const [smartInput, setSmartInput] = useState('');\
+  const [isParsing, setIsParsing] = useState(false);\
+  const [aiAdvice, setAiAdvice] = useState('');\
+  const [isAnalyzing, setIsAnalyzing] = useState(false);\
+\
+  // 1. \uc0\u21021 \u22987 \u21270 \u36523 \u20221 \u39511 \u35657  (\u30906 \u20445 \u38642 \u31471 \u23384 \u27284 \u27402 \u38480 )\
+  useEffect(() => \{\
+    const initAuth = async () => \{\
+      try \{\
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) \{\
+          await signInWithCustomToken(auth, __initial_auth_token);\
+        \} else \{\
+          await signInAnonymously(auth);\
+        \}\
+      \} catch (error) \{\
+        console.error("Auth error:", error);\
+      \}\
+    \};\
+    initAuth();\
+    const unsubscribe = onAuthStateChanged(auth, setUser);\
+    return () => unsubscribe();\
+  \}, []);\
+\
+  // 2. \uc0\u30435 \u32893  Firestore \u36039 \u26009  (\u36948 \u25104 \u33258 \u21205 \u23384 \u27284 \u33287 \u35712 \u21462 )\
+  useEffect(() => \{\
+    if (!user) return;\
+    const q = collection(db, 'artifacts', appId, 'users', user.uid, 'expenses');\
+    const unsubscribe = onSnapshot(q, (snapshot) => \{\
+      const data = snapshot.docs.map(doc => (\{\
+        id: doc.id,\
+        ...doc.data(),\
+        date: doc.data().date.toDate()\
+      \}));\
+      setExpenses(data);\
+      setLoading(false);\
+    \}, (error) => \{\
+      console.error("Firestore error:", error);\
+      setLoading(false);\
+    \});\
+    return () => unsubscribe();\
+  \}, [user]);\
+\
+  // 3. \uc0\u20633 \u35387 \u24314 \u35696 \u33287 \u32113 \u35336 \u37007 \u36655 \
+  const noteSuggestions = useMemo(() => \{\
+    const counts = expenses.reduce((acc, curr) => \{\
+      if (!curr.note || curr.note === '\uc0\u26410 \u21629 \u21517 \u28040 \u36027 ') return acc;\
+      if (!acc[curr.note]) acc[curr.note] = \{ count: 0, category: curr.category \};\
+      acc[curr.note].count += 1;\
+      return acc;\
+    \}, \{\});\
+    return Object.entries(counts).sort((a, b) => b[1].count - a[1].count).slice(0, 8).map(([text, data]) => (\{ text, category: data.category \}));\
+  \}, [expenses]);\
+\
+  const monthlyData = useMemo(() => \{\
+    const year = currentDate.getFullYear();\
+    const month = currentDate.getMonth();\
+    const filtered = expenses.filter(e => e.date.getFullYear() === year && e.date.getMonth() === month);\
+    const total = filtered.reduce((sum, e) => sum + e.amount, 0);\
+    const basicTotal = filtered.filter(e => e.category === CATEGORIES.BASIC).reduce((sum, e) => sum + e.amount, 0);\
+    const entTotal = filtered.filter(e => e.category === CATEGORIES.ENTERTAINMENT).reduce((sum, e) => sum + e.amount, 0);\
+    const topExpenses = [...filtered].sort((a, b) => b.amount - a.amount).slice(0, 3);\
+    return \{ \
+      total, basicTotal, entTotal, \
+      basicPercent: total > 0 ? (basicTotal / total) * 100 : 0,\
+      entPercent: total > 0 ? (entTotal / total) * 100 : 0,\
+      topExpenses, items: filtered \
+    \};\
+  \}, [expenses, currentDate]);\
+\
+  const yearlyAnalysis = useMemo(() => \{\
+    const year = currentDate.getFullYear();\
+    const months = Array.from(\{ length: 12 \}, (_, i) => (\{ month: i + 1, total: 0, cumulative: 0 \}));\
+    expenses.filter(e => e.date.getFullYear() === year).forEach(e => \{ months[e.date.getMonth()].total += e.amount; \});\
+    let runTotal = 0;\
+    months.forEach(m => \{ runTotal += m.total; m.cumulative = runTotal; \});\
+    return \{ months, maxMonthly: Math.max(...months.map(m => m.total), 1), yearTotal: runTotal, yearAvg: runTotal / (new Date().getMonth() + 1) \};\
+  \}, [expenses, currentDate]);\
+\
+  // --- \uc0\u25805 \u20316 \u21151 \u33021  ---\
+  const addExpense = async (e) => \{\
+    if (e) e.preventDefault();\
+    if (!amount || !user) return;\
+    try \{\
+      await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'expenses'), \{\
+        amount: parseFloat(amount), category, note: note || '\uc0\u26410 \u21629 \u21517 \u28040 \u36027 ', date: new Date(selectedDate), createdAt: new Date()\
+      \});\
+      setAmount(''); setNote('');\
+    \} catch (err) \{ console.error(err); \}\
+  \};\
+\
+  const deleteExpense = async (id) => \{\
+    if (!user) return;\
+    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'expenses', id));\
+  \};\
+\
+  const handleSmartParse = async () => \{\
+    if (!smartInput.trim()) return;\
+    setIsParsing(true);\
+    try \{\
+      const prompt = `\uc0\u20998 \u26512 \u36889 \u27573 \u28040 \u36027 \u25991 \u23383 \u65306 "$\{smartInput\}"\u12290 \u22238 \u20659  JSON: \{amount: number, category: "\u22522 \u26412 \u28040 \u36027 "|"\u23067 \u27138 \u28040 \u36027 ", note: string, date: "YYYY-MM-DD"\}\u12290 \u30070 \u21069 \u26085 \u26399 \u65306 $\{new Date().toLocaleDateString()\}`;\
+      const res = await callGemini(prompt, true);\
+      const parsed = JSON.parse(res);\
+      setAmount(parsed.amount); setCategory(parsed.category); setNote(parsed.note); setSelectedDate(parsed.date);\
+      setSmartInput('');\
+    \} catch (err) \{ console.error(err); \} finally \{ setIsParsing(false); \}\
+  \};\
+\
+  const handleAiAnalyze = async () => \{\
+    setIsAnalyzing(true);\
+    try \{\
+      const summary = monthlyData.items.map(e => `$\{e.note\}: $$\{e.amount\}`).join(', ');\
+      const prompt = `\uc0\u20320 \u26159 \u36001 \u21209 \u39015 \u21839 \u12290 \u26412 \u26376 \u33457 \u36027  $$\{monthlyData.total\}\u65292 \u26126 \u32048 \u65306 $\{summary\}\u12290 \u35531 \u32102 \u20986  100 \u23383 \u20839 \u31934 \u31777 \u24314 \u35696 \u12290 `;\
+      const res = await callGemini(prompt);\
+      setAiAdvice(res);\
+    \} catch (err) \{ setAiAdvice("\uc0\u20998 \u26512 \u26283 \u26178 \u28961 \u27861 \u20351 \u29992 \u12290 "); \} finally \{ setIsAnalyzing(false); \}\
+  \};\
+\
+  const renderCalendar = () => \{\
+    const year = currentDate.getFullYear();\
+    const month = currentDate.getMonth();\
+    const totalDays = new Date(year, month + 1, 0).getDate();\
+    const startDay = new Date(year, month, 1).getDay();\
+    const days = [];\
+    for (let i = 0; i < startDay; i++) days.push(<div key=\{`empty-$\{i\}`\} className="h-20 border border-gray-50 bg-gray-50/20" />);\
+    for (let d = 1; d <= totalDays; d++) \{\
+      const dayTotal = monthlyData.items.filter(e => e.date.getDate() === d).reduce((s, e) => s + e.amount, 0);\
+      days.push(\
+        <div key=\{d\} className="h-20 border border-gray-50 p-1 flex flex-col hover:bg-blue-50 transition-colors">\
+          <span className="text-[10px] font-bold text-gray-400">\{d\}</span>\
+          \{dayTotal > 0 && <div className="text-[10px] font-bold text-blue-600 mt-1">$\{dayTotal\}</div>\}\
+        </div>\
+      );\
+    \}\
+    return days;\
+  \};\
+\
+  if (loading) return <div className="flex h-screen items-center justify-center bg-gray-50"><Loader2 className="animate-spin text-blue-600" /></div>;\
+\
+  return (\
+    <div className="min-h-screen bg-gray-50 p-4 md:p-8 font-sans">\
+      <div className="mx-auto max-w-6xl space-y-6">\
+        \
+        \{/* Header */\}\
+        <header className="flex flex-col md:flex-row justify-between items-start md:items-center bg-white p-6 rounded-3xl shadow-sm border border-gray-100 gap-4">\
+          <div className="flex items-center gap-4">\
+            <div className="bg-blue-600 p-3 rounded-2xl shadow-lg shadow-blue-100 text-white"><Wallet /></div>\
+            <div>\
+              <h1 className="text-xl font-black text-gray-900">AI \uc0\u38642 \u31471 \u35352 \u24115 \u21161 \u25163 </h1>\
+              <p className="text-gray-400 text-xs">\uc0\u36039 \u26009 \u24050 \u33258 \u21205 \u21363 \u26178 \u21516 \u27493 \u33267 \u38642 \u31471 </p>\
+            </div>\
+          </div>\
+          \
+          <div className="flex items-center gap-3">\
+             <button onClick=\{() => setShowYearlyReport(!showYearlyReport)\} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-900 text-white text-xs font-bold transition-all">\
+              \{showYearlyReport ? <ChevronUp size=\{16\} /> : <BarChart3 size=\{16\} />\}\
+              \{showYearlyReport ? '\uc0\u38577 \u34255 \u20998 \u26512 ' : '\u24180 \u24230 \u25976 \u25818 '\}\
+            </button>\
+            <div className=\{`flex items-center gap-3 px-5 py-2.5 rounded-2xl border transition-all $\{monthlyData.total > BUDGET_LIMIT ? 'bg-red-50 border-red-100 text-red-600' : 'bg-emerald-50 border-emerald-100 text-emerald-600'\}`\}>\
+              <AlertTriangle size=\{18\} />\
+              <span className="font-bold text-sm tracking-wide">\{monthlyData.total > BUDGET_LIMIT ? '\uc0\u25903 \u20986 \u36229 \u27161 \u65281 ' : '\u38928 \u31639 \u27491 \u24120 '\}</span>\
+            </div>\
+          </div>\
+        </header>\
+\
+        \{/* \uc0\u24180 \u24230 \u36264 \u21218 \u22294 \u34920  */\}\
+        \{showYearlyReport && (\
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in slide-in-from-top duration-500">\
+            <div className="lg:col-span-2 bg-white p-6 rounded-3xl shadow-sm border border-gray-100">\
+              <h3 className="text-sm font-black mb-6 flex items-center gap-2 text-gray-900 uppercase tracking-widest"><BarChart3 size=\{18\} className="text-blue-500" /> \uc0\u24180 \u24230 \u28040 \u36027 \u20998 \u20296 </h3>\
+              <div className="flex items-end justify-between h-40 gap-2 px-2">\
+                \{yearlyAnalysis.months.map(m => (\
+                  <div key=\{m.month\} className="flex-1 flex flex-col items-center group relative">\
+                    <div className="absolute bottom-full mb-1 opacity-0 group-hover:opacity-100 bg-black text-white text-[8px] p-1 rounded z-10">$\{m.total\}</div>\
+                    <div style=\{\{ height: `$\{(m.total / yearlyAnalysis.maxMonthly) * 100\}%` \}\} className=\{`w-full max-w-[20px] rounded-t-lg min-h-[4px] $\{m.month === currentDate.getMonth()+1 ? 'bg-blue-600' : 'bg-gray-100'\}`\} />\
+                    <span className="text-[8px] font-bold mt-1 text-gray-400">\{m.month\}\uc0\u26376 </span>\
+                  </div>\
+                ))\}\
+              </div>\
+            </div>\
+            <div className="bg-gray-900 text-white p-6 rounded-3xl flex flex-col justify-between">\
+              <div>\
+                <p className="text-gray-400 text-[10px] uppercase mb-1">\uc0\u24180 \u24230 \u32047 \u31309 \u28040 \u36027 </p>\
+                <p className="text-3xl font-black">$\{yearlyAnalysis.yearTotal.toLocaleString()\}</p>\
+                <div className="mt-6 flex flex-col gap-1">\
+                   <p className="text-[10px] text-gray-400">\uc0\u32047 \u31309 \u25104 \u38263 \u26354 \u32218 </p>\
+                   <svg viewBox="0 0 100 30" className="w-full h-12 overflow-visible">\
+                     <path d=\{`M $\{yearlyAnalysis.months.map((m,i)=>`$\{i*9\} $\{30-(m.cumulative/(yearlyAnalysis.yearTotal||1))*25\}`).join(' L ')\}`\} fill="none" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" />\
+                   </svg>\
+                </div>\
+              </div>\
+              <p className="text-[10px] text-gray-500 italic mt-4">\uc0\u24179 \u22343 \u27599 \u26376 \u33457 \u36027 \u32004  $\{Math.round(yearlyAnalysis.yearAvg)\}</p>\
+            </div>\
+          </div>\
+        )\}\
+\
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">\
+          \{/* \uc0\u24038 \u20596 \u65306 AI \u33287  \u36664 \u20837  */\}\
+          <div className="lg:col-span-4 space-y-6">\
+            <div className="bg-gradient-to-br from-blue-600 to-blue-800 p-6 rounded-3xl shadow-xl text-white">\
+              <h2 className="text-xs font-black mb-4 flex items-center gap-2 tracking-widest opacity-80 uppercase"><Sparkles size=\{16\} /> \uc0\u10024  AI \u24555 \u36895 \u35352 \u24115 </h2>\
+              <textarea value=\{smartInput\} onChange=\{e=>setSmartInput(e.target.value)\} placeholder="\uc0\u26152 \u22825 \u21507 \u21320 \u39184 \u33457 \u20102  200 \u20803 ..." className="w-full bg-white/10 border-0 rounded-2xl p-4 text-sm placeholder:text-white/40 focus:ring-2 focus:ring-white/30 outline-none h-20 mb-3" />\
+              <button onClick=\{handleSmartParse\} disabled=\{isParsing || !smartInput\} className="w-full bg-white text-blue-700 font-black py-3 rounded-2xl text-xs flex items-center justify-center gap-2 disabled:opacity-50">\
+                \{isParsing ? <Loader2 size=\{16\} className="animate-spin" /> : <BrainCircuit size=\{16\} />\} \uc0\u35299 \u26512 \u22635 \u34920 \
+              </button>\
+            </div>\
+\
+            <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100">\
+              <h2 className="text-xs font-black mb-4 text-gray-400 uppercase tracking-widest flex items-center gap-2"><Plus size=\{16\} /> \uc0\u25903 \u20986 \u35443 \u24773 </h2>\
+              <form onSubmit=\{addExpense\} className="space-y-4">\
+                <input type="number" placeholder="\uc0\u37329 \u38989 " value=\{amount\} onChange=\{e=>setAmount(e.target.value)\} className="w-full px-4 py-3 bg-gray-50 border-0 rounded-2xl text-xl font-black focus:ring-2 focus:ring-blue-500 outline-none" />\
+                <input type="text" placeholder="\uc0\u20633 \u35387 \u20839 \u23481 " value=\{note\} onChange=\{e=>setNote(e.target.value)\} className="w-full px-4 py-3 bg-gray-50 border-0 rounded-2xl text-sm focus:ring-2 focus:ring-blue-500 outline-none" />\
+                <div className="flex gap-2">\
+                  \{Object.values(CATEGORIES).map(cat => (\
+                    <button key=\{cat\} type="button" onClick=\{()=>setCategory(cat)\} className=\{`flex-1 py-2 rounded-xl text-[10px] font-bold border transition-all $\{category === cat ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-500 border-gray-100'\}`\}>\{cat\}</button>\
+                  ))\}\
+                </div>\
+                <button type="submit" className="w-full bg-blue-600 text-white font-bold py-4 rounded-2xl shadow-lg active:scale-95 transition-all text-sm">\uc0\u23384 \u27284 \u35352 \u37636 </button>\
+              </form>\
+              \{noteSuggestions.length > 0 && (\
+                <div className="mt-4 flex flex-wrap gap-2">\
+                  \{noteSuggestions.map((s,i) => <button key=\{i\} onClick=\{()=>\{setNote(s.text); setCategory(s.category)\}\} className="text-[10px] px-3 py-1 bg-gray-100 rounded-full font-bold text-gray-500 hover:bg-blue-100 hover:text-blue-600 transition-all">\{s.text\}</button>)\}\
+                </div>\
+              )\}\
+            </div>\
+          </div>\
+\
+          \{/* \uc0\u21491 \u20596 \u65306 \u20998 \u26512 \u33287 \u26376 \u26310  */\}\
+          <div className="lg:col-span-8 space-y-6">\
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">\
+              <div className="bg-white p-6 rounded-3xl border border-gray-100">\
+                <h2 className="text-xs font-black text-blue-600 mb-4 flex items-center gap-2 uppercase"><MessageSquare size=\{16\} /> AI \uc0\u36001 \u21209 \u35386 \u26039 </h2>\
+                <div className="text-[11px] leading-relaxed text-gray-600 bg-blue-50/50 p-4 rounded-2xl h-24 overflow-y-auto mb-3">\
+                  \{aiAdvice || "\uc0\u40670 \u25802 \u19979 \u26041 \u25353 \u37397 \u65292 AI \u23559 \u26681 \u25818 \u26412 \u26376 \u28040 \u36027 \u25552 \u20379 \u29702 \u36001 \u24314 \u35696 \u12290 "\}\
+                </div>\
+                <button onClick=\{handleAiAnalyze\} disabled=\{isAnalyzing || !monthlyData.total\} className="w-full bg-blue-50 text-blue-700 font-bold py-2 rounded-xl text-[10px] flex items-center justify-center gap-2 disabled:opacity-50">\
+                  \{isAnalyzing ? <Loader2 size=\{12\} className="animate-spin" /> : <Sparkles size=\{12\} />\} \uc0\u29983 \u25104 \u35386 \u26039 \u22577 \u21578 \
+                </button>\
+              </div>\
+              <div className="bg-gray-900 text-white p-6 rounded-3xl flex flex-col justify-between">\
+                <div>\
+                  <h2 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-4">\uc0\u26412 \u26376 \u32080 \u31639  (\{currentDate.getMonth()+1\}\u26376 )</h2>\
+                  <p className="text-3xl font-black">$\{monthlyData.total.toLocaleString()\}</p>\
+                </div>\
+                <div className="space-y-3 mt-4">\
+                  <div className="flex justify-between text-[9px] font-bold uppercase"><span className="text-emerald-400">\uc0\u22522 \u26412 : $\{monthlyData.basicTotal\}</span><span className="text-orange-400">\u23067 \u27138 : $\{monthlyData.entTotal\}</span></div>\
+                  <div className="h-1 bg-gray-800 rounded-full overflow-hidden flex">\
+                    <div style=\{\{ width: `$\{monthlyData.basicPercent\}%` \}\} className="h-full bg-emerald-500 transition-all duration-700" />\
+                    <div style=\{\{ width: `$\{monthlyData.entPercent\}%` \}\} className="h-full bg-orange-500 transition-all duration-700" />\
+                  </div>\
+                </div>\
+              </div>\
+            </div>\
+\
+            <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">\
+              <div className="p-4 border-b border-gray-50 flex items-center justify-between">\
+                <div className="flex items-center gap-4">\
+                  <button onClick=\{()=>setCurrentDate(new Date(currentDate.setMonth(currentDate.getMonth()-1)))\}><ChevronLeft size=\{16\}/></button>\
+                  <span className="text-xs font-black">\{currentDate.getFullYear()\}\uc0\u24180  \{currentDate.getMonth()+1\}\u26376 </span>\
+                  <button onClick=\{()=>setCurrentDate(new Date(currentDate.setMonth(currentDate.getMonth()+1)))\}><ChevronRight size=\{16\}/></button>\
+                </div>\
+              </div>\
+              <div className="p-4 grid grid-cols-7 gap-px bg-gray-50 rounded-2xl border border-gray-50 overflow-hidden">\
+                \{['\uc0\u26085 ','\u19968 ','\u20108 ','\u19977 ','\u22235 ','\u20116 ','\u20845 '].map(d=><div key=\{d\} className="text-center text-[9px] font-bold text-gray-400 py-1">\{d\}</div>)\}\
+                \{renderCalendar()\}\
+              </div>\
+            </div>\
+            \
+            <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">\
+               <div className="p-4 bg-gray-50 text-[10px] font-black uppercase text-gray-400 flex justify-between">\
+                 <span>\uc0\u26368 \u36817 \u25903 \u20986 \u28165 \u21934 </span>\
+                 <span>\uc0\u20849  \{monthlyData.items.length\} \u31558 </span>\
+               </div>\
+               <div className="max-h-60 overflow-y-auto">\
+                 \{monthlyData.items.sort((a,b)=>b.date-a.date).map(item=>(\
+                   <div key=\{item.id\} className="p-4 flex items-center justify-between border-b border-gray-50 hover:bg-gray-50 transition-colors">\
+                     <div className="flex gap-4 items-center">\
+                        <span className="text-[10px] font-bold text-gray-400">\{item.date.getDate()\}\uc0\u26085 </span>\
+                        <span className="text-sm font-bold text-gray-700">\{item.note\}</span>\
+                        <span className=\{`text-[8px] px-2 py-0.5 rounded-full font-black uppercase $\{item.category === CATEGORIES.BASIC ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'\}`\}>\{item.category\}</span>\
+                     </div>\
+                     <div className="flex items-center gap-4">\
+                        <span className="font-black text-sm">$\{item.amount\}</span>\
+                        <button onClick=\{()=>deleteExpense(item.id)\} className="text-gray-200 hover:text-red-500"><Trash2 size=\{14\} /></button>\
+                     </div>\
+                   </div>\
+                 ))\}\
+               </div>\
+            </div>\
+          </div>\
+        </div>\
+      </div>\
+    </div>\
+  );\
+\}}
